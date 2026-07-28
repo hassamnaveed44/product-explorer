@@ -6,9 +6,9 @@ import { ProductFilters, ProductQueryResult } from '@/types/product';
  * --------------------
  * Reads product records directly from Neon PostgreSQL using Prisma.
  * Data ownership remains on the server and is fetched inside Server Components (app/products/page.tsx).
- * DO NOT copy product records fetched from this service into Zustand or Context.
+ * Includes auto-retry handling for serverless database cold-start wakeups.
  */
-export async function getProducts(filters: ProductFilters): Promise<ProductQueryResult> {
+export async function getProducts(filters: ProductFilters, retries = 2): Promise<ProductQueryResult> {
   const page = Math.max(1, Number(filters.page) || 1);
   const limit = Math.max(1, Number(filters.limit) || 8);
   const skip = (page - 1) * limit;
@@ -60,9 +60,15 @@ export async function getProducts(filters: ProductFilters): Promise<ProductQuery
       currentPage: page,
       categories,
     };
-  } catch (error) {
+  } catch (error: any) {
+    // Handle Neon serverless cold-start wakeup delay with retry
+    if (retries > 0 && (error.code === 'P1001' || error.message?.includes("Can't reach database"))) {
+      console.warn(`Neon DB cold start detected. Retrying connection... (${retries} retries left)`);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return getProducts(filters, retries - 1);
+    }
+
     console.error('Failed to query products from PostgreSQL:', error);
-    // Graceful error state handling
     return {
       products: [],
       totalProducts: 0,
